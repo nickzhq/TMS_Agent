@@ -1,0 +1,54 @@
+Logistics Business Agent (物流业务智能体)
+Copyright 2026 @nickzhq and the Logistics Business Agent Authors
+
+This product includes software developed by @nickzhq and the Logistics
+Business Agent Authors.
+
+================================================================================
+ATTRIBUTION NOTICES — required to be retained under Section 4(d) of the
+Apache License, Version 2.0. If you redistribute this work or derivative
+works, you must include a readable copy of these notices.
+================================================================================
+
+Authors / Contributors (in order of first contribution):
+
+  @nickzhq — original author and sole contributor to date.
+
+"The Logistics Business Agent Authors" means the individuals listed above
+  together with any future contributors who submit Contributions under the
+  Apache License 2.0. The git history of this repository is the authoritative
+  per-commit attribution record and must not be stripped when redistributing
+  the source form.
+
+================================================================================
+SCOPE OF THIS LICENSE
+================================================================================
+
+The Apache License 2.0 in this repository applies ONLY to the files actually
+distributed in this public repository — the technical skeleton (layered
+architecture, orchestration wiring, tool integration adapters, configuration
+governance, persistence, auth, API and web layers) and the accompanying
+documentation under showcase/.
+
+It does NOT apply to, and no rights are granted over:
+
+  * business implementation code (billing / statement / profit / quoting
+    domain logic), which is not distributed here;
+  * business specification documents, SQL assets and execution manuals;
+  * any enterprise data, customer records, credentials or generated
+    deliverables.
+
+Those materials are proprietary assets of their respective owner and are
+explicitly excluded from this distribution.
+
+中文说明：本仓库的 Apache-2.0 许可仅覆盖此处实际公开发布的技术骨架与 showcase/
+文档；业务实现代码、规格文档、SQL 资产、企业数据与产物均属公司资产，不在本许可
+范围内，亦未随本仓库分发。
+
+================================================================================
+THIRD-PARTY COMPONENTS
+================================================================================
+
+This repository does not vendor or bundle third-party source code.
+Runtime dependencies are declared in requirements.txt and are obtained
+separately by the user; each remains under its own license terms.
