@@ -159,6 +159,7 @@ class BillSettings(BaseModel):
     ledger_provider: str = "postgres"   # ledger backend: postgres | sqlite
     ledger_dsn: str = ""                  # postgres DSN (empty = POSTGRES_DSN env var)
     ledger_schema: str = "bill"           # postgres schema holding the ledger tables (isolated from app tables)
+    runner: str = "subprocess"            # bill execution backend: subprocess (default) | queue (future: Redis + worker)
 
 
 class Settings(BaseModel):

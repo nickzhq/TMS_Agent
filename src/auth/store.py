@@ -119,6 +119,18 @@ class UserStore:
                 return None
         return await self.get_by_username(username)
 
+    async def set_password(self, username: str, password_hash: str) -> dict | None:
+        """重置口令（存 PBKDF2 哈希，绝不存明文）；账号不存在返回 None。"""
+        if not password_hash:
+            raise ValueError("empty password_hash")
+        async with self._db() as db:
+            cur = await db.execute("UPDATE users SET password_hash=? WHERE username=?",
+                                   (password_hash, username))
+            await db.commit()
+            if cur.rowcount == 0:
+                return None
+        return await self.get_by_username(username)
+
     async def list_users(self) -> list[dict]:
         async with self._db() as db:
             cur = await db.execute(f"SELECT {_COLS} FROM users ORDER BY created_at")

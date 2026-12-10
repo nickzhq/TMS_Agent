@@ -30,8 +30,10 @@ from src.web.hitl import (
     classify_interrupt, parse_mileage, parse_params_edit, candidate_label, fmt_params,
     parse_bill_period_edit, fmt_bill_view, parse_bill_run_pick, parse_bill_shipper_pick,
     looks_like_detail_question,
+    parse_bill_import_pick, parse_bill_import_confirm,
     PARAMS, AMBIGUITY, MILEAGE, FOLLOWUP, BILL_PERIOD, BILL_CLOSE_CONFIRM,
     BILL_RUN_PICK, BILL_SHIPPER_PICK, PROFIT_RANGE, PROFIT_FORECAST, parse_forecast_edit,
+    BILL_IMPORT_PICK, BILL_IMPORT_CONFIRM,
     WT_PERIOD, WT_CONFIRM, fmt_wt_view, parse_wt_period_edit, parse_wt_confirm_answer,
     INVOICE_CONFIRM, parse_invoice_confirm,
     WT_CLOSE_CONFIRM, parse_wt_close_answer,
@@ -377,8 +379,14 @@ async def _pump(ws: BackendWS) -> None:
         try:
             msg = await ws.recv()
         except Exception as exc:
-            logger.warning("WS recv failed: %s", type(exc).__name__)
-            await cl.Message(content="与后端的连接中断。").send()
+            # 关闭码/原因必须记：下次能定性（心跳超时 / 服务端关闭 / 网络）而不是猜
+            logger.warning("WS recv failed: %s code=%s reason=%s", type(exc).__name__,
+                           getattr(exc, "code", None), getattr(exc, "reason", None))
+            await cl.Message(content=(
+                "与后端的连接中断了。\n\n"
+                "如果刚才在跑长任务（例如出账），它**可能仍在后台继续跑完**——"
+                "请到桌面「账单_AI生成」目录查看产物，或稍后问「查 202612 的出账记录」确认。")
+            ).send()
             return
         t = msg.get("type")
         if t == "synthesis":
@@ -399,6 +407,8 @@ async def _pump(ws: BackendWS) -> None:
             md = (msg.get("data") or {}).get("markdown") or ""
             if md:
                 await cl.Message(content=md).send()
+        elif t == "bill_files":
+            await _send_files((msg.get("data") or {}).get("runs") or [])
         elif t == "chart":
             d = msg.get("data") or {}
             title = d.get("title") or "趋势图"
@@ -423,6 +433,32 @@ async def _pump(ws: BackendWS) -> None:
         elif t == "error":
             await cl.Message(content=f"处理出错：{msg.get('detail', '未知错误')}（详见服务端日志）").send()
             return
+
+
+async def _send_files(runs: list) -> None:
+    """渲染可下载产物：每个文件一个 cl.File(url=后端下载接口 + ?token=)。
+
+    用 URL 而不是本地 path：前后端分机部署时也能下载（路径只存在于后端机器）。
+    """
+    token = _token()
+    if not token or not runs:
+        return
+    base = _SETTINGS.backend.base_url.rstrip("/")
+    for g in runs:
+        rid = str((g or {}).get("run_id") or "")
+        arts = (g or {}).get("artifacts") or []
+        if not rid or not arts:
+            continue
+        els = []
+        for a in arts:
+            kind = str(a.get("kind") or "")
+            name = str(a.get("name") or kind)
+            if not kind:
+                continue
+            url = f"{base}/bill/runs/{rid}/artifacts/{kind}?token={token}"
+            els.append(cl.File(name=name, url=url, display="inline"))
+        if els:
+            await cl.Message(content=f"**{rid}** 可下载：", elements=els).send()
 
 
 async def _ask_choice(content: str, actions: list) -> str:
@@ -608,6 +644,18 @@ async def _render_interrupt(payload) -> object:
         if key:
             return {"货主": str(key)}       # TRUTHY
         return parse_bill_shipper_pick(_reply_text(res))
+
+    if kind == BILL_IMPORT_PICK:
+        # 补文件路径：文本输入（路径可能带账期/货主补充，节点侧再提取）
+        res = await cl.AskUserMessage(content=ask, timeout=_ASK_TIMEOUT).send()
+        return parse_bill_import_pick(_reply_text(res))
+
+    if kind == BILL_IMPORT_CONFIRM:
+        content = _card_content(ask, payload, "bill_import_view", extra_key="bill_import_diff")
+        choice = await _ask_choice(content, [
+            cl.Action(name="ok", label="确认导入", payload={"choice": "ok"}),
+            cl.Action(name="cancel", label="放弃", payload={"choice": "cancel"})])
+        return parse_bill_import_confirm("放弃" if choice == "cancel" else "确认")
 
     if kind == BILL_CLOSE_CONFIRM:
         view = (payload.get("bill_close_view") or payload.get("bill_close", {})) if isinstance(payload, dict) else {}

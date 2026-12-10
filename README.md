@@ -107,6 +107,9 @@ docker compose up -d
 #    按 .env 的 PERSISTENCE_PROVIDER 建到 SQLite 或 Postgres
 python -m src.auth.cli create-user <用户名>
 
+# 2b) 忘了密码 / 要重置口令（控制台隐藏输入；--password-stdin 可非交互）
+python -m src.auth.cli set-password <用户名>
+
 # 3) 起后端（FastAPI Agent 服务：跑图 + REST/WS + 鉴权，默认 http://localhost:8000）
 #    必须用 python -m src.api.app —— 其 __main__ 在 Windows 用 asyncio.run(loop_factory=SelectorEventLoop)；
 #    uvicorn CLI 会强制 ProactorEventLoop，provider=postgres 时 psycopg async 会崩

@@ -144,15 +144,23 @@ def _spawn_learn(uid: str, text: str) -> None:
     t.add_done_callback(_BG.discard)
 
 
-async def _pump_progress(ws: WebSocket, queue: asyncio.Queue) -> None:
-    """把出账进度从队列推到前端（每条覆盖上一条，避免刷屏）。
+async def _pump_progress(ws: WebSocket, queue: asyncio.Queue, min_interval: float = 1.0) -> None:
+    """把出账进度从队列推到前端（**最多 1 条/秒 + 合并积压**）。
 
-    出账耗时以分钟计（取数 + 上百张凭证），没有进度反馈用户会以为卡死。
+    出账耗时以分钟计（取数 + 上百张凭证），没有进度反馈用户会以为卡死；但也不能每条都推：
+    157 条进度 = 157 次前端消息 + 157 次 Chainlit step 落库，前端事件循环会被压住（它还要回
+    心跳）。这里合并队列积压（只留最后一条）并限速，负载骤降而用户仍能看到实时进度。
     """
     while True:
         text = await queue.get()
+        while not queue.empty():                 # 合并积压：只推最后一条
+            try:
+                text = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
         with contextlib.suppress(Exception):
             await _send(ws, {"type": "progress", "text": str(text)})
+        await asyncio.sleep(min_interval)
 
 
 async def _run_flow_task(websocket: WebSocket, graph, config, text: str, responder: WSResponder,
@@ -183,6 +191,10 @@ async def _run_flow_task(websocket: WebSocket, graph, config, text: str, respond
         close_md = (state or {}).get("bill_close_md")
         if close_md:
             await _send(websocket, {"type": "bill_close", "data": {"markdown": close_md}})
+        # 可下载产物（账单 / 税率表 / 账单信息）：前端按 run_id + kind 拼下载 URL
+        groups = (state or {}).get("bill_artifacts") or []
+        if groups:
+            await _send(websocket, {"type": "bill_files", "data": {"runs": groups}})
         await _send(websocket, {"type": "done"})
     except Exception as exc:
         logger.exception("run_flow failed")            # full traceback -> server log
@@ -252,8 +264,8 @@ async def ws_inquiry(websocket: WebSocket, thread_id: str):
                 responder.resolve(msg.get("value"))
             elif mtype == "close":
                 break
-    except WebSocketDisconnect:
-        logger.info("ws disconnected thread=%s", thread_id[:12])
+    except WebSocketDisconnect as exc:
+        logger.info("ws disconnected thread=%s code=%s", thread_id[:12], getattr(exc, "code", ""))
     except Exception:
         logger.exception("ws error thread=%s", thread_id[:12])
         with contextlib.suppress(Exception):

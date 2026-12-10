@@ -17,6 +17,8 @@ BILL_PERIOD = "bill_period"                 # {"ask", "bill": {...}, "bill_view"
 BILL_CLOSE_CONFIRM = "bill_close_confirm"   # {"ask", "bill_close": {...}} -> 封账 / 不封 / 改归属期
 BILL_RUN_PICK = "bill_run_pick"             # {"ask", "bill_runs": [...]} -> 从候选账单里选一份（批3.2）
 BILL_SHIPPER_PICK = "bill_shipper_pick"     # {"ask", "bill_shipper_candidates": [...]} -> 选货主（批3.2）
+BILL_IMPORT_PICK = "bill_import_pick"       # {"ask", "bill_import": {...}} -> 补文件路径（导入人工调整账单）
+BILL_IMPORT_CONFIRM = "bill_import_confirm" # {"ask", "bill_import_view", "bill_import_diff"} -> 写台账前确认
 PROFIT_RANGE = "profit_range"               # {"ask", "profit_view": {...}} -> 确认/修改月份区间
 PROFIT_FORECAST = "profit_forecast"         # {"ask", "forecast_view": {...}} -> 确认/修改预测参数
 WT_PERIOD = "wt_period"                     # {"ask", "wt_view": {...}} -> 确认/修改对账单账期
@@ -36,6 +38,10 @@ def classify_interrupt(payload) -> str:
     if not isinstance(payload, dict):
         return UNKNOWN
     # 批3.2 的两种账单旁路中断必须排在 AMBIGUITY 之前（它们不叫 candidates，但顺序上更明确）
+    if payload.get("bill_import_view") is not None:
+        return BILL_IMPORT_CONFIRM
+    if payload.get("bill_import") is not None:
+        return BILL_IMPORT_PICK
     if payload.get("bill_runs") is not None:
         return BILL_RUN_PICK
     if payload.get("bill_shipper_candidates") is not None:
@@ -252,6 +258,30 @@ def parse_bill_shipper_pick(text: str) -> dict:
     空回复 -> {"货主": ""}（非空 dict = truthy；节点匹配不到就不执行）。
     """
     return {"货主": (text or "").strip()}
+
+
+# ---- 导入人工调整账单（2026-12-08）解析器 ----
+
+_IMPORT_CANCEL = ("取消", "算了", "不导", "放弃", "cancel")
+
+
+def parse_bill_import_pick(text: str) -> dict:
+    """补文件路径的回答 -> {"文件": "..."}；空/取消 -> {"取消": True}（均 truthy）。
+
+    原样回传文本（可能带账期/货主补充），节点侧再提取路径与账期。
+    """
+    t = (text or "").strip()
+    if not t or any(w in t for w in _IMPORT_CANCEL):
+        return {"取消": True}
+    return {"文件": t}
+
+
+def parse_bill_import_confirm(text: str) -> dict:
+    """写台账前确认 -> {"确认": True} 或 {"放弃": True}（均 truthy，空回复 = 放弃）。"""
+    t = (text or "").strip().lower()
+    if not t or any(w in t for w in _IMPORT_CANCEL):
+        return {"放弃": True}
+    return {"确认": True}
 
 
 # ---------- 对账单域（bill_wt）----------

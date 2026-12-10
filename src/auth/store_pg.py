@@ -88,6 +88,17 @@ class PostgresUserStore:
                 return None
         return await self.get_by_username(username)
 
+    async def set_password(self, username: str, password_hash: str) -> dict | None:
+        """重置口令（存 PBKDF2 哈希，绝不存明文）；账号不存在返回 None。"""
+        if not password_hash:
+            raise ValueError("empty password_hash")
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "UPDATE users SET password_hash=%s WHERE username=%s", (password_hash, username))
+            if cur.rowcount == 0:
+                return None
+        return await self.get_by_username(username)
+
     async def list_users(self) -> list[dict]:
         async with self.pool.connection() as conn:
             conn.row_factory = dict_row

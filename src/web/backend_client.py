@@ -101,7 +101,9 @@ class BackendWS:
 
     async def __aenter__(self) -> "BackendWS":
         # max_size=None: a synthesis payload (Top-15 detail table) can exceed the default frame cap.
-        self._ws = await _ws_connect(self.url, max_size=None)
+        # ping_interval=None: do NOT let the client's own keepalive close a long task (bill generation
+        # takes minutes; the server pings us instead, with a generous timeout).
+        self._ws = await _ws_connect(self.url, max_size=None, ping_interval=None)
         return self
 
     async def __aexit__(self, *exc) -> None:

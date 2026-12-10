@@ -31,6 +31,7 @@ from src.api.deps import publish, clear_app, get_app
 from src.api.auth_router import router as auth_router
 from src.api.sessions import router as sessions_router
 from src.api.ws import router as ws_router
+from src.api.bill_files import router as bill_files_router
 
 logger = logging.getLogger("estimate.api")
 
@@ -97,7 +98,7 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     s = _settings()
-    app = FastAPI(title="EstimatePrice Agent API", version="0.8.0", lifespan=lifespan)
+    app = FastAPI(title="TMS Agent API", version="0.8.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=s.api.cors_origins,
@@ -108,6 +109,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(sessions_router)
     app.include_router(ws_router)
+    app.include_router(bill_files_router)
 
     @app.get("/healthz")
     async def healthz() -> dict:
@@ -128,8 +130,12 @@ if __name__ == "__main__":
     # is unaffected: geocode._amap_geocode creates its own ProactorEventLoop in a worker thread.
     import uvicorn
     _s = _settings()
+    # WS 心跳：出账是**分钟级**长任务（取数 + 上百张凭证 PDF）。现在重活已搬出进程（子进程/未来的
+    # 队列 worker），事件循环本身不再被 GIL 抢占；ping 间隔放宽到 60s、超时 180s，避免偶发卡顿
+    # 把长任务连接掐掉（前端报 ConnectionClosedError、任务却还在后台跑完）。
+    _ws_ping = {"ws_ping_interval": 60.0, "ws_ping_timeout": 180.0}
     if sys.platform == "win32":
-        _server = uvicorn.Server(uvicorn.Config(app, host=_s.api.host, port=_s.api.port))
+        _server = uvicorn.Server(uvicorn.Config(app, host=_s.api.host, port=_s.api.port, **_ws_ping))
         asyncio.run(_server.serve(), loop_factory=asyncio.SelectorEventLoop)
     else:
-        uvicorn.run(app, host=_s.api.host, port=_s.api.port)
+        uvicorn.run(app, host=_s.api.host, port=_s.api.port, **_ws_ping)
