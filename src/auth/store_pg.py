@@ -7,6 +7,7 @@ role（S1.5 新增）：viewer / finance / admin，默认 viewer；init() 会给
 """
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -14,16 +15,20 @@ from datetime import datetime, timezone
 import psycopg
 from psycopg.rows import dict_row
 
-logger = logging.getLogger("estimate.auth.store_pg")
+from src.auth.permissions import parse_permissions, validate_permissions
+
+logger = logging.getLogger("tms.auth.store_pg")
 
 _DDL = """CREATE TABLE IF NOT EXISTS users (
     id            TEXT PRIMARY KEY,
     username      TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     created_at    TEXT NOT NULL,
-    role          TEXT NOT NULL DEFAULT 'viewer')"""
+    role          TEXT NOT NULL DEFAULT 'viewer',
+    permissions   JSONB DEFAULT NULL)"""
 _MIGRATE_ROLE = "ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'viewer'"
-_COLS = "id, username, password_hash, created_at, role"
+_MIGRATE_PERMISSIONS = "ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT NULL"
+_COLS = "id, username, password_hash, created_at, role, permissions"
 
 ROLES = ("viewer", "finance", "admin")
 DEFAULT_ROLE = "viewer"
@@ -50,22 +55,25 @@ class PostgresUserStore:
         async with self.pool.connection() as conn:
             await conn.execute(_DDL)
             await conn.execute(_MIGRATE_ROLE)     # 老库补 role 列（Postgres 支持 IF NOT EXISTS）
+            await conn.execute(_MIGRATE_PERMISSIONS)   # 2026-12-18：多权限列（NULL = 回退 role 预设）
 
     async def create_user(self, username: str, password_hash: str,
-                          role: str = DEFAULT_ROLE) -> dict:
-        """Insert a user -> {id, username, created_at, role}. Raises ValueError if taken."""
+                          role: str = DEFAULT_ROLE, permissions=None) -> dict:
+        """Insert a user -> {id, username, created_at, role, permissions}. Raises ValueError if taken."""
         uid = uuid.uuid4().hex[:12]
         now = _now()
         role = _check_role(role)
+        perms_json = None if permissions is None else json.dumps(validate_permissions(permissions))
         async with self.pool.connection() as conn:
             try:
                 await conn.execute(
-                    "INSERT INTO users (id, username, password_hash, created_at, role) "
-                    "VALUES (%s,%s,%s,%s,%s)",
-                    (uid, username, password_hash, now, role))
+                    "INSERT INTO users (id, username, password_hash, created_at, role, permissions) "
+                    "VALUES (%s,%s,%s,%s,%s,%s::jsonb)",
+                    (uid, username, password_hash, now, role, perms_json))
             except psycopg.errors.UniqueViolation:
                 raise ValueError(f"username already exists: {username}")
-        return {"id": uid, "username": username, "created_at": now, "role": role}
+        return {"id": uid, "username": username, "created_at": now, "role": role,
+                "permissions": parse_permissions(permissions) if permissions is not None else None}
 
     async def get_by_username(self, username: str) -> dict | None:
         async with self.pool.connection() as conn:
@@ -80,10 +88,23 @@ class PostgresUserStore:
             return await cur.fetchone()
 
     async def set_role(self, username: str, role: str) -> dict | None:
-        """改角色；账号不存在返回 None（调用方负责报错，不静默创建）。"""
+        """改角色（同时清空显式 permissions，回到角色预设）；账号不存在返回 None。"""
         role = _check_role(role)
         async with self.pool.connection() as conn:
-            cur = await conn.execute("UPDATE users SET role=%s WHERE username=%s", (role, username))
+            cur = await conn.execute(
+                "UPDATE users SET role=%s, permissions=NULL WHERE username=%s",
+                (role, username))
+            if cur.rowcount == 0:
+                return None
+        return await self.get_by_username(username)
+
+    async def set_permissions(self, username: str, permissions) -> dict | None:
+        """设置显式权限列表（None = 清空回退 role 预设；[] = 明确无权限）。"""
+        perms_json = None if permissions is None else json.dumps(validate_permissions(permissions))
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "UPDATE users SET permissions=%s::jsonb WHERE username=%s",
+                (perms_json, username))
             if cur.rowcount == 0:
                 return None
         return await self.get_by_username(username)

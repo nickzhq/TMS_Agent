@@ -66,9 +66,12 @@ reaction_on_message_received = false
     # 3. For specific file extensions:
     #    accept = { "application/octet-stream" = [".xyz", ".pdb"] }
     # Note: Using "*/*" is not recommended as it may cause browser warnings
-    accept = ["*/*"]
-    max_files = 20
-    max_size_mb = 500
+    # 2026-12-16 upload hardening: billing uploads only accept .xlsx, one file, 50MB (server re-checks).
+    # octet-stream entry keeps Windows/browsers that send a generic MIME working (dict mode still
+    # requires the .xlsx filename extension, so it does not loosen the type restriction).
+    accept = { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" = [".xlsx"], "application/octet-stream" = [".xlsx"] }
+    max_files = 1
+    max_size_mb = 50
 
 [features.audio]
     # Enable audio features
@@ -151,7 +154,7 @@ cot = "full"
 # Specify a JavaScript file that can be used to customize the user interface.
 # The JavaScript file can be served from the public directory.
 # auto_scroll.js keeps the chat pinned to the bottom (only while the reader is already there).
-custom_js = "/public/auto_scroll.js"
+custom_js = "/public/auto_scroll.js?v=20261218b"
 
 # The style of alert boxes. Can be "classic" or "modern".
 alert_style = "classic"

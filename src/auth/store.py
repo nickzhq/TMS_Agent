@@ -7,6 +7,9 @@ PBKDF2 hashes (see security.py) — never plaintext. Async, one short-lived conn
 role（S1.5 新增）：viewer / finance / admin，默认 viewer。
 - 老库没有该列 -> `_ensure_role_column()` 自动 ALTER TABLE 补上，已有账号全部变 viewer；
 - 角色**不写进 JWT**，每次从库里取 -> 改完权限立即生效，不用重新登录。
+
+SQLite 说明（2026-12-18）：**多权限（users.permissions）只做 Postgres**；SQLite 是历史/开发兜底，
+不再扩展权限新特性，未来会移除 SQLite 后端。SQLite 用户继续按 role 预设生效。
 """
 from __future__ import annotations
 
@@ -80,8 +83,13 @@ class UserStore:
             pass
 
     async def create_user(self, username: str, password_hash: str,
-                          role: str = DEFAULT_ROLE) -> dict:
-        """Insert a user -> {id, username, created_at, role}. Raises ValueError if taken."""
+                          role: str = DEFAULT_ROLE, permissions=None) -> dict:
+        """Insert a user -> {id, username, created_at, role}. Raises ValueError if taken.
+
+        permissions 仅 Postgres 支持（SQLite 历史兜底不扩展，未来移除）。
+        """
+        if permissions is not None:
+            raise ValueError("显式 permissions 仅支持 Postgres 后端（SQLite 后端不再扩展）")
         uid = uuid.uuid4().hex[:12]
         now = _now()
         role = _check_role(role)
@@ -118,6 +126,10 @@ class UserStore:
             if cur.rowcount == 0:
                 return None
         return await self.get_by_username(username)
+
+    async def set_permissions(self, username: str, permissions) -> dict | None:
+        """SQLite 后端不支持显式权限（仅 Postgres；未来移除 SQLite）。"""
+        raise ValueError("显式 permissions 仅支持 Postgres 后端（SQLite 后端不再扩展）")
 
     async def set_password(self, username: str, password_hash: str) -> dict | None:
         """重置口令（存 PBKDF2 哈希，绝不存明文）；账号不存在返回 None。"""

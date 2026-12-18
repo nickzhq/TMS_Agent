@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from src.api.deps import get_app, get_current_user, require_thread_owner
 from src.persistence.sessions_db import PLACEHOLDER_TITLE
 
-logger = logging.getLogger("estimate.api.sessions")
+logger = logging.getLogger("tms.api.sessions")
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 # In-process tombstone: thread_ids deleted during this run. Guards against a stale step write

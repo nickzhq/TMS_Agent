@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from src.api.deps import get_app
 from src.auth.security import create_access_token, hash_password, verify_password
 
-logger = logging.getLogger("estimate.api.auth")
+logger = logging.getLogger("tms.api.auth")
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 

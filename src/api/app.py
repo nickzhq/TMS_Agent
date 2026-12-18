@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import sys
 
 from fastapi import FastAPI
@@ -32,8 +33,11 @@ from src.api.auth_router import router as auth_router
 from src.api.sessions import router as sessions_router
 from src.api.ws import router as ws_router
 from src.api.bill_files import router as bill_files_router
+from src.api.wt_files import router as wt_files_router
+from src.api.admin_models import router as admin_models_router
+from src.api.models_info import router as models_info_router
 
-logger = logging.getLogger("estimate.api")
+logger = logging.getLogger("tms.api")
 
 _SETTINGS: Settings | None = None
 
@@ -75,9 +79,48 @@ async def lifespan(app: FastAPI):
     await sessions.init()
     await users.init()
 
+    # LLM runtime state (2026-12-17): 热切换/多进程刷新的单一事实源；不可用时 fail-soft 用 .env 固定模型
+    runtime_manager = None
+    try:
+        from src.llm.runtime import clear_default_runtime, configure_runtime
+
+        clear_default_runtime()            # 清掉同进程上一次 lifespan 的残留
+        runtime_manager = configure_runtime(s)
+        logger.info("llm runtime ready: chat=%s embedding=%s",
+                    runtime_manager.active_chat_model(),
+                    runtime_manager.active_embedding_model())
+    except Exception as exc:
+        runtime_manager = None
+        logger.warning("llm runtime store unavailable (%s); using pinned model from .env",
+                       type(exc).__name__)
+
+    # 启动选型（聊天模型；fail-soft + 超时保护，不阻塞启动太久；不在此处做 embedding 迁移）
+    if runtime_manager is not None:
+        import threading
+
+        _cancel_startup = threading.Event()
+        try:
+            from src.llm.model_service import ModelService
+
+            _startup_timeout = float(os.getenv("LLM_STARTUP_TIMEOUT_S", "20") or 20)
+            _svc = ModelService(runtime_manager, s.llm, settings=s)
+            outcome = await asyncio.wait_for(
+                asyncio.to_thread(_svc.startup_chat, cancel_event=_cancel_startup),
+                timeout=max(1.0, _startup_timeout))
+            logger.info("startup chat selection: action=%s model=%s",
+                        outcome.get("action"), outcome.get("model"))
+        except asyncio.TimeoutError:
+            _cancel_startup.set()      # 超时后线程即使返回也不再写 runtime
+            logger.warning("startup chat selection timed out; keep current/pinned model")
+        except Exception as exc:
+            _cancel_startup.set()
+            logger.warning("startup chat selection failed (%s); keep current/pinned model",
+                           type(exc).__name__)
+
     built = {
         "settings": s,
-        "llm": OpenAICompatClient(s.llm),
+        "llm": OpenAICompatClient(s.llm, runtime=runtime_manager),
+        "llm_runtime": runtime_manager,
         "sessions": sessions,
         "users": users,
         "amap": AmapMCPClient(s.amap.api_key) if s.amap.api_key else None,
@@ -85,6 +128,26 @@ async def lifespan(app: FastAPI):
         "stack": stack,
     }
     publish(built)              # atomic publish (only after every dep is ready)
+
+    # 启动 embedding 检查（后台线程：不阻塞启动；正常新版只提示不切；旧模型确认 404 才 degraded +
+    # 自动入队 rescue 迁移。迁移本身永远在 job worker 跑，这里不同步迁移。
+    if runtime_manager is not None:
+        import threading as _threading
+
+        if str(os.getenv("EMBEDDING_MODEL_DYNAMIC", "true") or "").strip().lower() not in (
+                "0", "false", "no", "off"):
+            def _startup_embedding_check() -> None:
+                try:
+                    from src.llm.model_service import ModelService
+
+                    out = ModelService(runtime_manager, s.llm, settings=s).startup_embedding()
+                    logger.info("startup embedding check: action=%s model=%s",
+                                out.get("action"), out.get("model"))
+                except Exception as exc:
+                    logger.warning("startup embedding check failed (%s)", type(exc).__name__)
+
+            _threading.Thread(target=_startup_embedding_check,
+                              name="startup-embedding-check", daemon=True).start()
     if not s.auth.jwt_secret:
         logger.warning("AUTH_JWT_SECRET is not set; /auth/login and protected routes will reject until configured")
     logger.info("backend startup: deps ready (provider=%s: llm + checkpointer + sessions + users)", provider)
@@ -93,6 +156,12 @@ async def lifespan(app: FastAPI):
     finally:
         await stack.aclose()
         clear_app()
+        try:
+            from src.llm.runtime import clear_default_runtime
+
+            clear_default_runtime()
+        except Exception:
+            pass
         logger.info("backend shutdown: deps released")
 
 
@@ -110,6 +179,9 @@ def create_app() -> FastAPI:
     app.include_router(sessions_router)
     app.include_router(ws_router)
     app.include_router(bill_files_router)
+    app.include_router(wt_files_router)
+    app.include_router(admin_models_router)
+    app.include_router(models_info_router)
 
     @app.get("/healthz")
     async def healthz() -> dict:

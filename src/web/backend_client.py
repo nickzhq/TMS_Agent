@@ -21,7 +21,7 @@ try:
 except ImportError:  # pragma: no cover - depends on the installed websockets version
     from websockets import connect as _ws_connect
 
-logger = logging.getLogger("estimate.web.backend")
+logger = logging.getLogger("tms.web.backend")
 
 
 def login(base_url: str, username: str, password: str, timeout: float = 10.0) -> dict | None:
@@ -111,8 +111,13 @@ class BackendWS:
             await self._ws.close()
             self._ws = None
 
-    async def send_query(self, text: str) -> None:
-        await self._ws.send(json.dumps({"type": "query", "text": text}))
+    async def send_query(self, text: str, files: list[dict] | None = None) -> None:
+        """Send one query; `files` carries opaque upload references ({upload_id, name}) only —
+        never server paths (the backend resolves them against the sender's own session)."""
+        payload: dict[str, Any] = {"type": "query", "text": text}
+        if files:
+            payload["files"] = files
+        await self._ws.send(json.dumps(payload, ensure_ascii=False))
 
     async def send_resume(self, value: Any) -> None:
         await self._ws.send(json.dumps({"type": "resume", "value": value}))

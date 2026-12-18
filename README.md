@@ -54,7 +54,7 @@
 - **HITL（人工在环）**：原生 `interrupt` 支持关键节点人工介入（如缺失数据的人工回填），Checkpoint 保存状态、支持断点续跑。
 - **harness 五层治理**：启动协议 / 执行铁律 Checklist / 产出 DoD 自检 / 记忆治理 / 单一事实源审计——一套让多 Agent 系统"言行一致"的可靠性工程范式。
 - **工具层混合接入**：数据库用 pyodbc 直连（完整 T-SQL / CTE 支持），外部地图用 MCP，均为代码确定性调用（非 LLM Tool Use），行为可预测。
-- **角色与权限**：viewer / finance / admin 三级角色；角色不入 JWT、每会话从库读（改权限立即生效）；封账 / 发票修改等写操作需财务及以上角色 + 写前二次确认 + 审计留痕。
+- **角色与权限**：统一权限点体系（`src/auth/permissions.py`：`bill.generate / bill.skip_confirm / bill.close / bill.import / bill.query / bill.download / invoice.read / invoice.write / model.admin / user.admin`），`viewer / finance / admin` 作为角色预设保留；支持 Postgres `users.permissions` 显式多权限（`NULL` 回退预设，`[]` = 无权限）；角色/权限不入 JWT、每会话从库读（改权限立即生效）；无权限只报权限提示、不暴露业务信息；封账/导入/发票修改等写操作 + 写前二次确认 + 审计留痕。
 - **配置分层与密钥隔离**：`config.yaml`（结构，可入库）+ `.env`（敏感，gitignore）+ `${ENV}` 展开——密钥绝不进版本库。
 - **可移植 / 反厂商锁定**：基于 agentskills.io + AGENTS.md 开放标准，能力资产可跨工具迁移。
 

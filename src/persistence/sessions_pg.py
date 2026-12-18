@@ -15,7 +15,7 @@ from psycopg.rows import dict_row
 
 from src.persistence.sessions_db import PLACEHOLDER_TITLE
 
-logger = logging.getLogger("estimate.persistence.sessions_pg")
+logger = logging.getLogger("tms.persistence.sessions_pg")
 
 _DDL = [
     """CREATE TABLE IF NOT EXISTS sessions (

@@ -29,7 +29,7 @@ from chainlit.user import PersistedUser, User
 
 from src.web.backend_client import SessionsREST, bind_thread_token, cached_token, single_cached_token, thread_token
 
-logger = logging.getLogger("estimate.web.datalayer")
+logger = logging.getLogger("tms.web.datalayer")
 
 
 def _now() -> str:

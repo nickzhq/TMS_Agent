@@ -7,7 +7,7 @@ relays structured payloads. The socket is authenticated via ?token=<JWT> (see ws
 must embed the caller's uid.
 
 Protocol: server->client {greeting,message,synthesis,interrupt,progress,bill,bill_close,chart(base64),done,error};
-client->server {query,resume,close}. Generic glue -> committed.
+client->server {query(text, files?:[{upload_id,name}]),resume,close}. Generic glue -> committed.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from src.tools.mssql import MssqlClient, build_connection_string
 from src.web.graph_runner import run_flow
 from src.web.hitl import classify_interrupt, FOLLOWUP, BILL_CLOSE_CONFIRM
 
-logger = logging.getLogger("estimate.api.ws")
+logger = logging.getLogger("tms.api.ws")
 router = APIRouter()
 
 
@@ -50,8 +50,65 @@ def _json_default(o):
 
 async def _send(ws: WebSocket, data: dict) -> None:
     """Send as JSON with a Decimal-tolerant encoder. Starlette's send_json uses the stdlib default
-    and raises TypeError on Decimal — and the synthesis payload carries DB decimals."""
-    await ws.send_text(json.dumps(data, ensure_ascii=False, default=_json_default))
+    and raises TypeError on Decimal — and the synthesis payload carries DB decimals.
+
+    Serialized per socket via a lock attached by ws_inquiry: the background greeting task and the
+    query/flow tasks can otherwise send concurrently on the same socket (2026-12-16).
+    """
+    payload = json.dumps(data, ensure_ascii=False, default=_json_default)
+    lock = getattr(ws, "_tms_send_lock", None)
+    if lock is None:
+        await ws.send_text(payload)
+        return
+    async with lock:
+        await ws.send_text(payload)
+
+
+def _row_needs_title(row: dict | None) -> bool:
+    """True when a session row has no usable title (missing / empty / placeholder "新对话").
+
+    Placeholder rows are created when the first persisted user step has empty output (e.g. a file
+    upload sent with no text: Chainlit's step write wins the race and stores PLACEHOLDER_TITLE, then
+    the WS query carries the real default text). Such rows MUST be renamed or `list()` hides them.
+    """
+    from src.persistence.sessions_db import PLACEHOLDER_TITLE
+
+    if not row:
+        return True
+    title = str(row.get("title") or "").strip()
+    return (not title) or title == PLACEHOLDER_TITLE
+
+
+def _resolve_uploaded_files(uid: str, thread_id: str, raw: object) -> list[dict]:
+    """Resolve client upload references against THIS user's + THREAD's staged uploads.
+
+    The client only sends opaque upload_ids (never paths/names as authority); ownership is checked
+    here against the authenticated uid + ws thread_id. Anything invalid / someone else's is dropped
+    with a warning (2026-12-16 security contract).
+    """
+    from src.bill.upload_store import resolve_upload
+
+    out: list[dict] = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw[:5]:
+        if not isinstance(item, dict):
+            continue
+        up_id = str(item.get("upload_id") or "").strip()
+        meta = resolve_upload(uid=uid, thread_id=thread_id, upload_id=up_id)
+        if not meta:
+            logger.warning("upload ref rejected thread=%s uid=%s id=%s",
+                           str(thread_id)[:12], str(uid)[:8], up_id[:12])
+            continue
+        out.append({
+            "upload_id": up_id,
+            "name": meta["name"],
+            "path": str(meta["path"]),
+            "size": int(meta.get("size") or 0),
+            "uid": str(uid),
+            "thread_id": str(thread_id),
+        })
+    return out
 
 
 _ASK_TIMEOUT = 1800   # seconds to wait for a HITL reply (looking up mileage on the phone takes a while)
@@ -104,8 +161,8 @@ class WSResponder:
         """Push the bill / profit markdown; identical content is not repeated."""
         if not isinstance(state, dict):
             return False
-        # 本轮域优先：发票主数据 > 对账单 > 利润表 > 解释 > 账单 > 利润
-        md = (state.get("invoice_md") or state.get("wt_render_md")
+        # 本轮域优先：询价提示 > 发票主数据 > 对账单 > 利润表 > 解释 > 账单 > 利润
+        md = (state.get("estimate_md") or state.get("invoice_md") or state.get("wt_render_md")
               or state.get("statement_render_md") or state.get("explain_md")
               or state.get("bill_render_md") or state.get("profit_render_md"))
         if not md or md == self.bill_sent_md:
@@ -145,26 +202,40 @@ def _spawn_learn(uid: str, text: str) -> None:
 
 
 async def _pump_progress(ws: WebSocket, queue: asyncio.Queue, min_interval: float = 1.0) -> None:
-    """把出账进度从队列推到前端（**最多 1 条/秒 + 合并积压**）。
+    """把出账进度从队列推到前端（**最多 1 条/秒 + 合并积压，但末条必达**）。
 
-    出账耗时以分钟计（取数 + 上百张凭证），没有进度反馈用户会以为卡死；但也不能每条都推：
-    157 条进度 = 157 次前端消息 + 157 次 Chainlit step 落库，前端事件循环会被压住（它还要回
-    心跳）。这里合并队列积压（只留最后一条）并限速，负载骤降而用户仍能看到实时进度。
+    出账耗时以分钟计，没有进度反馈用户会以为卡死；但也不能每条都推：
+    上百条进度会把前端事件循环压住。这里合并队列积压（只留最后一条）并限速。
+
+    2026-12-10 用户反馈：旧版收尾时直接 cancel，队列里最后几条（如 120/120）被丢，
+    页面停在 111/120 让人以为没跑完。现在用 **None 哨兵优雅停泵**：收到哨兵后
+    把积压里的最后一条推完再退，保证「完成前的最后一条进度」必达。
     """
-    while True:
+    stop = False
+    while not stop:
         text = await queue.get()
-        while not queue.empty():                 # 合并积压：只推最后一条
+        if text is None:
+            stop = True
+            text = None
+        while not queue.empty():                 # 合并积压：只推最后一条；哨兵混在其中也要识别
             try:
-                text = queue.get_nowait()
+                item = queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
-        with contextlib.suppress(Exception):
-            await _send(ws, {"type": "progress", "text": str(text)})
-        await asyncio.sleep(min_interval)
+            if item is None:
+                stop = True
+            else:
+                text = item
+        if text is not None:
+            with contextlib.suppress(Exception):
+                await _send(ws, {"type": "progress", "text": str(text)})
+        if not stop:
+            await asyncio.sleep(min_interval)
 
 
 async def _run_flow_task(websocket: WebSocket, graph, config, text: str, responder: WSResponder,
-                         progress_queue: asyncio.Queue | None = None) -> None:
+                         progress_queue: asyncio.Queue | None = None,
+                         user_files: list[dict] | None = None) -> None:
     """Run one inquiry to completion; the synthesis + interrupts are pushed by the responder.
 
     run_flow's `emit` progress hook is deliberately NOT wired to the socket: it emits internal
@@ -179,7 +250,7 @@ async def _run_flow_task(websocket: WebSocket, graph, config, text: str, respond
     if progress_queue is not None:
         pump = asyncio.create_task(_pump_progress(websocket, progress_queue))
     try:
-        state = await run_flow(graph, config, text, responder)
+        state = await run_flow(graph, config, text, responder, user_files=user_files)
         # 摘要没推过时补推（如账期查询旁路：没有 interrupt，直接结束）
         await responder.push_bill(state)
         # 多月利润报表：趋势图（base64 PNG，不落盘）单独推给前端显示（协议新增 chart 消息）
@@ -202,7 +273,12 @@ async def _run_flow_task(websocket: WebSocket, graph, config, text: str, respond
             await _send(websocket, {"type": "error", "detail": type(exc).__name__})  # user sees only the type
     finally:
         if pump is not None:
-            pump.cancel()
+            # 优雅停泵：投哨兵让它把积压的最后一条进度推完（末条必达），超时才强 cancel
+            progress_queue.put_nowait(None)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(pump, timeout=3.0)
+            if not pump.done():
+                pump.cancel()
 
 
 @router.websocket("/ws/{thread_id}")
@@ -221,20 +297,40 @@ async def ws_inquiry(websocket: WebSocket, thread_id: str):
     db_stack = contextlib.ExitStack()
     graph = None
     flow_task: asyncio.Task | None = None
+    query_started = False
+    websocket._tms_send_lock = asyncio.Lock()      # serialize sends (greeting task vs flow tasks)
 
-    with contextlib.suppress(Exception):
-        await _send(websocket, {"type": "greeting", "text": _recall_note(uid)})
+    async def _greet() -> None:
+        """Greeting frame (mem0 recall note) — best-effort and OFF the receive path.
+
+        Recall is synchronous (embedding/Qdrant): run it in a thread and do NOT make the receive
+        loop wait for it — otherwise a slow recall still delays this connection's first query (and
+        a frontend that already gave up waiting sends the query before the greeting is sent).
+        Skip the frame entirely if a query already arrived (nothing would consume the note).
+        """
+        try:
+            note = await asyncio.to_thread(_recall_note, uid)
+            if not query_started:
+                await _send(websocket, {"type": "greeting", "text": note})
+        except Exception:
+            logger.debug("greeting failed", exc_info=True)
+
+    greet_task: asyncio.Task = asyncio.create_task(_greet())
 
     try:
         while True:
             msg = await websocket.receive_json()
             mtype = msg.get("type")
             if mtype == "query":
+                query_started = True
                 if graph is None:         # open this socket's DB conn + compile the graph once
                     s = app["settings"]
                     db = db_stack.enter_context(MssqlClient(build_connection_string(s.db)))
                     graph = build_graph(app["llm"], db, amap=app["amap"], checkpointer=app["checkpointer"])
                 text = (msg.get("text") or "").strip()
+                user_files = _resolve_uploaded_files(uid, thread_id, msg.get("files"))
+                if not text and user_files:
+                    text = "导入调整后的账单"
                 # 账单域的出账进度队列（节点用 call_soon_threadsafe 投递到这里 -> 事件循环线程安全）
                 progress_queue: asyncio.Queue = asyncio.Queue()
 
@@ -243,7 +339,7 @@ async def ws_inquiry(websocket: WebSocket, thread_id: str):
                 row = await app["sessions"].get(thread_id)
                 # Only Chainlit-style UUID threads become history rows: a non-UUID test thread would
                 # otherwise show up as a chat with a title but zero steps (cannot be opened).
-                if (row is None or not row.get("title")) and _is_uuid(thread_id):
+                if _row_needs_title(row) and _is_uuid(thread_id):
                     await app["sessions"].upsert_thread(thread_id, uid, text.replace("\n", " ")[:24] or "询价")
                     if text:
                         _spawn_learn(uid, text)
@@ -252,14 +348,19 @@ async def ws_inquiry(websocket: WebSocket, thread_id: str):
                 # store; fall back to the uid so a lookup failure never blocks billing.
                 bill_user = uid
                 user_role = "viewer"          # fail-closed：拿不到角色就当只读
+                user_permissions = None      # None = 回退 role 预设；显式列表以列表为准
                 with contextlib.suppress(Exception):
                     user_row = await app["users"].get_by_id(uid)
                     bill_user = (user_row or {}).get("username") or uid
                     user_role = (user_row or {}).get("role") or "viewer"
+                    user_permissions = (user_row or {}).get("permissions")
                 config = default_config(thread_id, bill_progress=_sink,
-                                        bill_user=bill_user, user_role=user_role)
+                                        bill_user=bill_user, user_role=user_role,
+                                        user_permissions=user_permissions,
+                                        upload_import_only=True)
                 flow_task = asyncio.create_task(
-                    _run_flow_task(websocket, graph, config, text, responder, progress_queue))
+                    _run_flow_task(websocket, graph, config, text, responder, progress_queue,
+                                   user_files))
             elif mtype == "resume":
                 responder.resolve(msg.get("value"))
             elif mtype == "close":
@@ -271,6 +372,8 @@ async def ws_inquiry(websocket: WebSocket, thread_id: str):
         with contextlib.suppress(Exception):
             await _send(websocket, {"type": "error", "detail": "internal error"})
     finally:
+        if not greet_task.done():
+            greet_task.cancel()
         if flow_task is not None and not flow_task.done():
             flow_task.cancel()
         db_stack.close()

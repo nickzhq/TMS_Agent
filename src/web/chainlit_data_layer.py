@@ -20,7 +20,7 @@ from chainlit.user import PersistedUser, User
 
 from src.persistence.sessions_db import SessionsDB
 
-logger = logging.getLogger("estimate.web.datalayer")
+logger = logging.getLogger("tms.web.datalayer")
 
 
 def _now() -> str:

@@ -30,16 +30,22 @@ async def run_flow(
     user_query: str,
     respond: Responder,
     emit: Emitter | None = None,
+    user_files: list[dict] | None = None,
 ) -> dict:
     """Run the graph to completion, bridging every interrupt through `respond`.
 
+    `user_files`: already-validated upload metadata (resolved by the WS layer against the sender's
+    uid + thread_id). ALWAYS written to the initial state (empty list when none): LangGraph state
+    accumulates across turns, so leaving the key out would keep a previous turn's upload alive and
+    make the next text-only message look like an import again (2026-12-16).
     Returns the final state dict (contains `synthesis` once the inquiry completes).
     """
     async def _emit(kind: str, text: str) -> None:
         if emit is not None:
             await emit(kind, text)
 
-    state = await graph.ainvoke({"user_query": user_query}, config)
+    init: dict[str, Any] = {"user_query": user_query, "user_files": list(user_files or [])}
+    state = await graph.ainvoke(init, config)
     guard = 0
     while "__interrupt__" in state and guard < MAX_INTERRUPTS:
         guard += 1

@@ -37,3 +37,28 @@ services:
       - "6334:6334"   # gRPC
     volumes:
       - ./data/qdrant-server:/qdrant/storage        # host-persisted (NOT in-container)
+
+  # Batch 3 step 5: resident worker for the Postgres job queue (docs/deploy_server.md).
+  # Opt-in via the `server` profile so `docker compose up -d` on a dev box stays postgres+qdrant only.
+  # Start with:  docker compose --profile server up -d worker   (or --scale worker=2)
+  worker:
+    profiles: ["server"]
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    image: tms-agent-worker:local
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Inside the compose network Postgres is reachable by service name (POSTGRES_DSN in .env
+      # points at localhost for host-native processes; override it here).
+      PERSISTENCE_PROVIDER: postgres
+      JOBS_BACKEND: postgres
+      POSTGRES_DSN: postgresql://${POSTGRES_USER:-estimate}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-estimate}
+    volumes:
+      # Code/config mounted so one image serves every checkout; job staging + outputs live under ./data.
+      - ./:/app
+    depends_on:
+      postgres:
+        condition: service_healthy

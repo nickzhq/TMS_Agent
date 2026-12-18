@@ -162,6 +162,32 @@ class BillSettings(BaseModel):
     runner: str = "subprocess"            # bill execution backend: subprocess (default) | queue (future: Redis + worker)
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
+class JobsSettings(BaseModel):
+    """Generic job layer (docs/bill_platform.md): backpressure, lease/heartbeat, staging GC.
+
+    Values come from JOBS_* env vars (read at instantiation; load_dotenv runs first).
+    max_running=0 means "use CPU count".
+    """
+    backend: str = Field(default_factory=lambda: os.getenv("JOBS_BACKEND", "local"))
+    max_running: int = Field(default_factory=lambda: _env_int("JOBS_MAX_RUNNING", 0))
+    per_user: int = Field(default_factory=lambda: _env_int("JOBS_PER_USER", 2))
+    queue_depth: int = Field(default_factory=lambda: _env_int("JOBS_QUEUE_DEPTH", 100))
+    heartbeat_s: int = Field(default_factory=lambda: _env_int("JOBS_HEARTBEAT_S", 45))
+    lease_s: int = Field(default_factory=lambda: _env_int("JOBS_LEASE_S", 90))
+    # Hard timeout = spec.timeout_s * mult: worker stops renewing the lease at this
+    # point; the expired lease is then reaped (requeue if attempts remain / dead if not).
+    hard_timeout_mult: int = Field(default_factory=lambda: _env_int("JOBS_HARD_TIMEOUT_MULT", 2))
+    scan_concurrency: int = Field(default_factory=lambda: _env_int("JOBS_SCAN_CONCURRENCY", 2))
+    staging_ttl_days: int = Field(default_factory=lambda: _env_int("JOBS_STAGING_TTL_DAYS", 7))
+
+
 class Settings(BaseModel):
     """Top-level configuration."""
     llm: LLMSettings = Field(default_factory=LLMSettings)
@@ -175,6 +201,7 @@ class Settings(BaseModel):
     auth: AuthSettings = Field(default_factory=AuthSettings)
     backend: BackendSettings = Field(default_factory=BackendSettings)
     bill: BillSettings = Field(default_factory=BillSettings)
+    jobs: JobsSettings = Field(default_factory=JobsSettings)
 
 
 _ENV_PATTERN = re.compile(r"\$\{(\w+)\}")

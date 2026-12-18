@@ -10,6 +10,7 @@ import re
 
 # interrupt kinds (mirror the graph's interrupt payloads)
 PARAMS = "params"        # {"ask", "params": {...}}            -> confirm / edit defaults
+DESTINATION = "destination"  # {"ask", "destination_ask": True}    -> 终点没识别出来，问用户要
 AMBIGUITY = "ambiguity"  # {"ask", "candidates": [...]}         -> pick one candidate
 MILEAGE = "mileage"      # {"ask"(货车模式), "format"}          -> fill 2 routes or skip
 FOLLOWUP = "followup"    # {"ask"(三价对照/加载更多)}            -> free text or end
@@ -18,6 +19,7 @@ BILL_CLOSE_CONFIRM = "bill_close_confirm"   # {"ask", "bill_close": {...}} -> �
 BILL_RUN_PICK = "bill_run_pick"             # {"ask", "bill_runs": [...]} -> 从候选账单里选一份（批3.2）
 BILL_SHIPPER_PICK = "bill_shipper_pick"     # {"ask", "bill_shipper_candidates": [...]} -> 选货主（批3.2）
 BILL_IMPORT_PICK = "bill_import_pick"       # {"ask", "bill_import": {...}} -> 补文件路径（导入人工调整账单）
+BILL_IMPORT_FIX = "bill_import_fix"         # {"ask", "bill_import_fix", "bill_import_fix_md"} -> 少量不一致对话修正（无需重传）
 BILL_IMPORT_CONFIRM = "bill_import_confirm" # {"ask", "bill_import_view", "bill_import_diff"} -> 写台账前确认
 PROFIT_RANGE = "profit_range"               # {"ask", "profit_view": {...}} -> 确认/修改月份区间
 PROFIT_FORECAST = "profit_forecast"         # {"ask", "forecast_view": {...}} -> 确认/修改预测参数
@@ -37,7 +39,11 @@ def classify_interrupt(payload) -> str:
     """Map a graph interrupt payload to a UI kind (order matters)."""
     if not isinstance(payload, dict):
         return UNKNOWN
+    if payload.get("destination_ask") is not None:
+        return DESTINATION
     # 批3.2 的两种账单旁路中断必须排在 AMBIGUITY 之前（它们不叫 candidates，但顺序上更明确）
+    if payload.get("bill_import_fix") is not None:
+        return BILL_IMPORT_FIX
     if payload.get("bill_import_view") is not None:
         return BILL_IMPORT_CONFIRM
     if payload.get("bill_import") is not None:
@@ -276,6 +282,14 @@ def parse_bill_import_pick(text: str) -> dict:
     return {"文件": t}
 
 
+def parse_bill_import_fix(text: str) -> dict:
+    """不一致修正回答 -> {"回复": text}；空/取消 -> {"取消": True}（均 truthy）。"""
+    t = (text or "").strip()
+    if not t or any(w in t.lower() for w in _IMPORT_CANCEL):
+        return {"取消": True}
+    return {"回复": t}
+
+
 def parse_bill_import_confirm(text: str) -> dict:
     """写台账前确认 -> {"确认": True} 或 {"放弃": True}（均 truthy，空回复 = 放弃）。"""
     t = (text or "").strip().lower()
@@ -284,7 +298,7 @@ def parse_bill_import_confirm(text: str) -> dict:
     return {"确认": True}
 
 
-# ---------- 对账单域（bill_wt）----------
+# ---------- 对账单（巍恒通）卡片：kind 名保持原样（前端契约，策略声明发哪种）----------
 
 def fmt_wt_view(view: dict) -> str:
     """对账单确认卡/账期卡的键值对 -> 列表行。"""

@@ -12,7 +12,7 @@ import urllib.request
 
 from src.knowledge.base import KnowledgeBase
 
-logger = logging.getLogger("estimate.knowledge")
+logger = logging.getLogger("tms.knowledge")
 
 
 class WeKnoraKnowledgeBase(KnowledgeBase):
